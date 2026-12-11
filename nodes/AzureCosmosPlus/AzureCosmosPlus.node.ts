@@ -88,10 +88,10 @@ export class AzureCosmosPlus implements INodeType {
 				type: 'options',
 				options: [
 					{
-						name: 'Paywatch Workload Identity',
+						name: 'Workload Identity (Workflow-Bound)',
 						value: 'workloadIdentity',
 						description:
-							"The n8n pod's identity for this workflow, scoped in AKS-Terraform. No secrets; only works in bound workflows.",
+							"The n8n pod's Azure workload identity, bound to this workflow by the instance's identity registry. No secret.",
 					},
 					{
 						name: 'Master Key',

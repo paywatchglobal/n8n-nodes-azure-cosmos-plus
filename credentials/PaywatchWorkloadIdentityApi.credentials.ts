@@ -1,13 +1,13 @@
 import type { ICredentialType, INodeProperties } from 'n8n-workflow';
 
 /**
- * Paywatch Workload Identity: the n8n pod's AKS workload identity, narrowed to one workflow
- * identity (n8n_*).
+ * Workload Identity (workflow-bound): the n8n pod's Azure workload identity, narrowed to one
+ * identity from the operator's identity registry.
  *
  * This credential holds no secret and no client ID. It only names the identity; the client ID,
  * the workflows allowed to use it and the resources it may reach come from the identity registry
- * that Terraform generates and the n8n pods mount (PAYWATCH_N8N_IDENTITY_BINDINGS_FILE). The node
- * checks the running workflow against that registry before it asks Entra for a token.
+ * mounted into the n8n pods (see nodes/shared/bindings.ts). The node checks the running workflow
+ * against that registry before it asks Entra for a token.
  *
  * Deliberately there is no `authenticate` block: that keeps this credential out of the generic
  * HTTP Request node, which could not enforce the workflow binding.
@@ -15,13 +15,13 @@ import type { ICredentialType, INodeProperties } from 'n8n-workflow';
 export class PaywatchWorkloadIdentityApi implements ICredentialType {
 	icon = { light: 'file:cosmos.svg', dark: 'file:cosmos.dark.svg' } as const;
 	name = 'paywatchWorkloadIdentityApi';
-	displayName = 'Paywatch Workload Identity API';
+	displayName = 'Workload Identity (Workflow-Bound) API';
 	documentationUrl =
-		'https://github.com/paywatchglobal/n8n-nodes-azure-cosmos-plus#paywatch-workload-identity';
+		'https://github.com/paywatchglobal/n8n-nodes-azure-cosmos-plus#workload-identity-workflow-bound';
 	properties: INodeProperties[] = [
 		{
 			displayName:
-				'No secrets are stored here. The identity only works in workflows it is bound to, and only for the resources granted to it in AKS-Terraform (managed_identities/manifest/n8n_access.tf). To bind a new workflow, add its ID there and apply.',
+				"No secrets are stored here. The identity only works in workflows the instance's identity registry binds to it, and only for the accounts or mailboxes granted to it there. Ask your n8n operator to bind a new workflow.",
 			name: 'notice',
 			type: 'notice',
 			default: '',
@@ -32,9 +32,8 @@ export class PaywatchWorkloadIdentityApi implements ICredentialType {
 			type: 'string',
 			default: '',
 			required: true,
-			placeholder: 'n8n_finopsxero',
-			description:
-				'Name of the n8n workflow identity (the managed identity / PostgreSQL role name)',
+			placeholder: 'e.g. invoice-sync',
+			description: "Name of the identity in this n8n instance's identity registry",
 		},
 	];
 }
