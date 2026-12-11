@@ -1,6 +1,6 @@
 {
     "name": "@paywatchglobal/n8n-nodes-azure-cosmos-plus",
-    "version": "0.2.2",
+    "version": "0.3.0",
     "description": "n8n community node for Azure Cosmos DB with Entra app-identity auth (workload/managed identity), per-item account routing, point reads and ETag-guarded replace",
     "license": "MIT",
     "homepage": "https://github.com/paywatchglobal/n8n-nodes-azure-cosmos-plus#readme",
@@ -31,6 +31,7 @@
         "n8nNodesApiVersion": 1,
         "strict": false,
         "credentials": [
+            "dist/credentials/PaywatchWorkloadIdentityApi.credentials.js",
             "dist/credentials/AzureCosmosPlusAppIdentityApi.credentials.js",
             "dist/credentials/AzureCosmosPlusKeyApi.credentials.js"
         ],

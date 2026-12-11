@@ -32,6 +32,7 @@ import {
 import type { AuthenticationType } from './client';
 import { COSMOS_SCOPE, parseBundle } from './certificate';
 import { getEntraCertificate } from './getEntraCertificate';
+import { loadRegistry } from '../shared/workloadIdentity';
 
 export class AzureCosmosPlus implements INodeType {
 	description: INodeTypeDescription = {
@@ -50,6 +51,16 @@ export class AzureCosmosPlus implements INodeType {
 		outputs: [NodeConnectionTypes.Main],
 		usableAsTool: true,
 		credentials: [
+			{
+				name: 'paywatchWorkloadIdentityApi',
+				required: true,
+				testedBy: 'paywatchWorkloadIdentityTest',
+				displayOptions: {
+					show: {
+						authenticationType: ['workloadIdentity'],
+					},
+				},
+			},
 			{
 				name: 'azureCosmosPlusAppIdentityApi',
 				required: true,
@@ -77,6 +88,12 @@ export class AzureCosmosPlus implements INodeType {
 				type: 'options',
 				options: [
 					{
+						name: 'Paywatch Workload Identity',
+						value: 'workloadIdentity',
+						description:
+							"The n8n pod's identity for this workflow, scoped in AKS-Terraform. No secrets; only works in bound workflows.",
+					},
+					{
 						name: 'Master Key',
 						value: 'masterKey',
 						description: 'Account key. Prefer App Identity; keys grant full account access.',
@@ -98,7 +115,7 @@ export class AzureCosmosPlus implements INodeType {
 				default: '',
 				placeholder: 'https://cosmos-app-ph.documents.azure.com:443/ or cosmos-app-ph',
 				description:
-					"Cosmos account to use for this item instead of the credential's endpoint. Accepts a URL or a bare account name and supports expressions, so one node can target several accounts. Must be *.documents.azure.com, and on the credential's Allowed Endpoints if set.",
+					"Cosmos account to use for this item instead of the credential's endpoint. Accepts a URL or a bare account name and supports expressions, so one node can target several accounts. Must be *.documents.azure.com, and on the credential's Allowed Endpoints if set. With Paywatch Workload Identity it must be one of the accounts granted to the identity (optional when only one is granted).",
 				displayOptions: { hide: { operation: ['getCertificate'] } },
 			},
 			{
@@ -882,8 +899,7 @@ export class AzureCosmosPlus implements INodeType {
 
 						// Execute the SQL query
 						const rawParams = this.getNodeParameter('queryParameters', itemIndex, '[]') as
-							| string
-							| unknown[];
+							string | unknown[];
 						const parameters = (
 							typeof rawParams === 'string' ? JSON.parse(rawParams || '[]') : rawParams
 						) as Array<{ name: string; value: string | number | boolean | null }>;
@@ -1037,8 +1053,7 @@ export class AzureCosmosPlus implements INodeType {
 					} else if (operation === 'replace') {
 						// REPLACE with optimistic concurrency
 						const documentJson = this.getNodeParameter('document', itemIndex) as
-							| string
-							| IDataObject;
+							string | IDataObject;
 						const document = (
 							typeof documentJson === 'string' ? JSON.parse(documentJson) : documentJson
 						) as IDataObject;
@@ -1553,6 +1568,33 @@ export class AzureCosmosPlus implements INodeType {
 
 	methods = {
 		credentialTest: {
+			// Checks the registry only. It deliberately does not request a token: the credential test
+			// has no workflow context, so it cannot check the workflow binding.
+			async paywatchWorkloadIdentityTest(
+				this: ICredentialTestFunctions,
+				credential: ICredentialsDecrypted,
+			): Promise<INodeCredentialTestResult> {
+				const identity = String(
+					(credential.data as ICredentialDataDecryptedObject)?.identity ?? '',
+				).trim();
+				try {
+					const registry = loadRegistry();
+					if (!Object.prototype.hasOwnProperty.call(registry.identities, identity)) {
+						return {
+							status: 'Error',
+							message: `Identity "${identity}" is not in this instance's identity registry`,
+						};
+					}
+					const binding = registry.identities[identity];
+					const cosmos = binding.cosmos?.endpoints.length ?? 0;
+					return {
+						status: 'OK',
+						message: `${identity} is bound to ${binding.workflowIds.length} workflow(s); Cosmos accounts granted: ${cosmos}. Tokens are only issued inside those workflows.`,
+					};
+				} catch (error) {
+					return { status: 'Error', message: (error as Error).message };
+				}
+			},
 			async cosmosAppIdentityTest(
 				this: ICredentialTestFunctions,
 				credential: ICredentialsDecrypted,
@@ -1637,8 +1679,7 @@ export class AzureCosmosPlus implements INodeType {
 
 					// Get the selected database name
 					const databaseParam = this.getNodeParameter('databaseForContainerDelete', 0) as
-						| string
-						| { value?: string };
+						string | { value?: string };
 					const databaseName =
 						typeof databaseParam === 'string' ? databaseParam : databaseParam?.value || '';
 
@@ -1679,8 +1720,7 @@ export class AzureCosmosPlus implements INodeType {
 
 					// Get the selected database name for document operations
 					const databaseParam = this.getNodeParameter('databaseName', 0) as
-						| string
-						| { value?: string };
+						string | { value?: string };
 					const databaseName =
 						typeof databaseParam === 'string' ? databaseParam : databaseParam?.value || '';
 
