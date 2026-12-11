@@ -106,14 +106,14 @@ export function getAppTokenCredential(creds: ICredentialDataDecryptedObject): To
 	const tokenFilePath = ((creds.federatedFilePath as string) || '').trim();
 	if (!clientId) throw new Error('Client ID is required');
 	// Once the instance has an identity registry, the pod's identities are only reachable through
-	// "Paywatch Workload Identity", which checks the workflow binding. A free-text client ID here
+	// "Workload Identity (Workflow-Bound)", which checks the workflow binding. A free-text client ID here
 	// would let any credential author borrow another workflow's identity.
 	if (
 		registryConfigured() &&
 		(identityType === 'workloadIdentity' || identityType === 'managedIdentity')
 	) {
 		throw new IdentityBindingError(
-			'Workload and managed identities are disabled for this credential type on this instance: use the "Paywatch Workload Identity" credential (Authentication Type = Paywatch Workload Identity)',
+			'Workload and managed identities are disabled for this credential type on this instance: use the "Workload Identity (Workflow-Bound)" credential (Authentication Type = Workload Identity (Workflow-Bound))',
 		);
 	}
 
@@ -194,7 +194,7 @@ export class CosmosClientFactory {
 
 	resolveEndpoint(override?: string): string {
 		if (this.workload) {
-			// Only the accounts Terraform granted this identity; a single grant is the default.
+			// Only the accounts the registry grants this identity; a single grant is the default.
 			const endpoints = this.workload.endpoints;
 			return resolveEndpoint(
 				override,

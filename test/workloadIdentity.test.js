@@ -11,27 +11,27 @@ const {
 	getAppTokenCredential,
 } = require('../dist/nodes/AzureCosmosPlus/client.js');
 
-const TENANT = '5f21906b-8b92-4bec-98c9-ef37d3b75c0d';
+const TENANT = '00000000-0000-4000-8000-0000000000aa';
 const CLIENT_A = '11111111-1111-1111-1111-111111111111';
 const CLIENT_B = '22222222-2222-2222-2222-222222222222';
-const MY = 'https://cosmos-paywatch-prod-001.documents.azure.com:443/';
-const PH = 'https://cosmos-paywatch-ph-prod-001.documents.azure.com:443/';
+const MY = 'https://contoso-main.documents.azure.com:443/';
+const PH = 'https://contoso-regional.documents.azure.com:443/';
 
 const registry = () => ({
 	version: 1,
 	tenantId: TENANT,
 	identities: {
-		n8n_finopsxero: {
+		'invoice-sync': {
 			clientId: CLIENT_A,
-			workflowIds: ['iDijY0CJAn2icZQ8'],
+			workflowIds: ['wfInvoiceSync01'],
 			cosmos: { endpoints: [MY] },
 		},
-		n8n_opsrecon: {
+		'ops-recon': {
 			clientId: CLIENT_B,
 			workflowIds: ['wfMulti00000001', 'wfMulti00000002'],
 			cosmos: { endpoints: [MY, PH] },
 		},
-		n8n_pgonly: {
+		'pg-only': {
 			clientId: '33333333-3333-3333-3333-333333333333',
 			workflowIds: ['wfPgOnly0000001'],
 		},
@@ -81,9 +81,9 @@ const ctxFor = (identity, workflowId) => ({
 
 test('parseRegistry accepts a valid registry', () => {
 	const r = wi.parseRegistry(registry());
-	assert.equal(r.identities.n8n_finopsxero.clientId, CLIENT_A);
-	assert.deepEqual(r.identities.n8n_opsrecon.cosmos.endpoints, [MY, PH]);
-	assert.equal(r.identities.n8n_pgonly.cosmos, undefined);
+	assert.equal(r.identities['invoice-sync'].clientId, CLIENT_A);
+	assert.deepEqual(r.identities['ops-recon'].cosmos.endpoints, [MY, PH]);
+	assert.equal(r.identities['pg-only'].cosmos, undefined);
 });
 
 test('parseRegistry rejects malformed or ambiguous registries', () => {
@@ -94,15 +94,15 @@ test('parseRegistry rejects malformed or ambiguous registries', () => {
 	};
 	bad((r) => (r.version = 2), /version/);
 	bad((r) => (r.tenantId = 'not-a-uuid'), /tenantId/);
-	bad((r) => (r.identities.svc_adminv3 = r.identities.n8n_finopsxero), /Invalid identity name/);
-	bad((r) => (r.identities.n8n_finopsxero.clientId = 'abc'), /invalid clientId/);
-	bad((r) => (r.identities.n8n_finopsxero.workflowIds = []), /at least one workflow/);
-	bad((r) => (r.identities.n8n_finopsxero.workflowIds = ['../etc']), /invalid workflow ID/);
-	bad((r) => r.identities.n8n_opsrecon.workflowIds.push('iDijY0CJAn2icZQ8'), /bound to both/);
-	bad((r) => (r.identities.n8n_finopsxero.cosmos = { endpoints: [] }), /non-empty/);
+	bad((r) => (r.identities['_hidden'] = r.identities['invoice-sync']), /Invalid identity name/);
+	bad((r) => (r.identities['invoice-sync'].clientId = 'abc'), /invalid clientId/);
+	bad((r) => (r.identities['invoice-sync'].workflowIds = []), /at least one workflow/);
+	bad((r) => (r.identities['invoice-sync'].workflowIds = ['../etc']), /invalid workflow ID/);
+	bad((r) => r.identities['ops-recon'].workflowIds.push('wfInvoiceSync01'), /bound to both/);
+	bad((r) => (r.identities['invoice-sync'].cosmos = { endpoints: [] }), /non-empty/);
 	bad(
-		(r) => (r.identities.n8n_finopsxero.cosmos = { endpoints: ['https://evil.example.com:443/'] }),
-		/invalid Cosmos DB endpoint/,
+		(r) => (r.identities['invoice-sync'].cosmos = { endpoints: ['https://evil.example.com:443/'] }),
+		/invalid Cosmos DB entry/,
 	);
 	assert.throws(() => wi.parseRegistry(null), /not a JSON object/);
 });
@@ -111,27 +111,27 @@ test('parseRegistry rejects malformed or ambiguous registries', () => {
 
 test('authorize only allows bound workflows and granted resources', () => {
 	const r = wi.parseRegistry(registry());
-	const ok = wi.authorize(r, 'n8n_finopsxero', 'iDijY0CJAn2icZQ8', 'cosmos');
+	const ok = wi.authorize(r, 'invoice-sync', 'wfInvoiceSync01', 'cosmos');
 	assert.equal(ok.clientId, CLIENT_A);
 	assert.equal(ok.tenantId, TENANT);
-	assert.throws(() => wi.authorize(r, 'n8n_finopsxero', 'someOtherWf0001', 'cosmos'), /not bound/);
-	assert.throws(() => wi.authorize(r, 'n8n_finopsxero', undefined, 'cosmos'), /saved workflow/);
-	assert.throws(() => wi.authorize(r, 'n8n_finopsxero', '', 'cosmos'), /saved workflow/);
+	assert.throws(() => wi.authorize(r, 'invoice-sync', 'someOtherWf0001', 'cosmos'), /not bound/);
+	assert.throws(() => wi.authorize(r, 'invoice-sync', undefined, 'cosmos'), /saved workflow/);
+	assert.throws(() => wi.authorize(r, 'invoice-sync', '', 'cosmos'), /saved workflow/);
 	assert.throws(
-		() => wi.authorize(r, 'n8n_missing', 'iDijY0CJAn2icZQ8', 'cosmos'),
+		() => wi.authorize(r, 'missing-identity', 'wfInvoiceSync01', 'cosmos'),
 		/not in this instance/,
 	);
 	assert.throws(
-		() => wi.authorize(r, CLIENT_A, 'iDijY0CJAn2icZQ8', 'cosmos'),
-		/not a valid identity name/,
+		() => wi.authorize(r, CLIENT_A, 'wfInvoiceSync01', 'cosmos'),
+		/not a valid identity name|not in this instance.s identity registry/,
 	);
 	assert.throws(
-		() => wi.authorize(r, 'n8n_pgonly', 'wfPgOnly0000001', 'cosmos'),
+		() => wi.authorize(r, 'pg-only', 'wfPgOnly0000001', 'cosmos'),
 		/no Cosmos DB access/,
 	);
 	// Object prototype keys are not identities.
 	assert.throws(
-		() => wi.authorize(r, 'n8n_constructor', 'iDijY0CJAn2icZQ8', 'cosmos'),
+		() => wi.authorize(r, 'constructor', 'wfInvoiceSync01', 'cosmos'),
 		/not in this instance/,
 	);
 });
@@ -141,7 +141,7 @@ test('ScopedTokenCredential refuses scopes it was not built for', async () => {
 	const inner = {
 		getToken: async (scopes) => (calls.push(scopes), { token: 't', expiresOnTimestamp: 0 }),
 	};
-	const c = new wi.ScopedTokenCredential(inner, [wi.COSMOS_SCOPE], 'n8n_finopsxero');
+	const c = new wi.ScopedTokenCredential(inner, [wi.COSMOS_SCOPE], 'invoice-sync');
 	assert.equal((await c.getToken(wi.COSMOS_SCOPE)).token, 't');
 	await assert.rejects(c.getToken('https://graph.microsoft.com/.default'), /may not request/);
 	await assert.rejects(
@@ -162,11 +162,11 @@ test('loadRegistry requires the env var and a valid file, and reloads on change'
 	assert.throws(() => wi.loadRegistry(writeRegistry('{nope')), /not valid JSON/);
 
 	const file = writeRegistry(registry());
-	assert.equal(wi.loadRegistry(file).identities.n8n_finopsxero.clientId, CLIENT_A);
+	assert.equal(wi.loadRegistry(file).identities['invoice-sync'].clientId, CLIENT_A);
 	const changed = registry();
-	delete changed.identities.n8n_finopsxero;
+	delete changed.identities['invoice-sync'];
 	fs.writeFileSync(file, JSON.stringify(changed, null, 2));
-	assert.equal(wi.loadRegistry(file).identities.n8n_finopsxero, undefined);
+	assert.equal(wi.loadRegistry(file).identities['invoice-sync'], undefined);
 });
 
 // ---- Cosmos node integration -----------------------------------------------------------
@@ -180,22 +180,22 @@ test('Cosmos factory: bound workflow gets only its granted accounts', async () =
 		},
 		async () => {
 			const single = await CosmosClientFactory.create(
-				ctxFor('n8n_finopsxero', 'iDijY0CJAn2icZQ8'),
+				ctxFor('invoice-sync', 'wfInvoiceSync01'),
 				'workloadIdentity',
 			);
 			assert.equal(single.resolveEndpoint(''), MY); // single grant is the default
-			assert.equal((await single.get('cosmos-paywatch-prod-001')).endpoint, MY);
+			assert.equal((await single.get('contoso-main')).endpoint, MY);
 			assert.throws(
-				() => single.resolveEndpoint('cosmos-paywatch-ph-prod-001'),
+				() => single.resolveEndpoint('contoso-regional'),
 				/Allowed Endpoints/,
 			);
 
 			const multi = await CosmosClientFactory.create(
-				ctxFor('n8n_opsrecon', 'wfMulti00000002'),
+				ctxFor('ops-recon', 'wfMulti00000002'),
 				'workloadIdentity',
 			);
 			assert.throws(() => multi.resolveEndpoint(''), /No endpoint/); // must pick one explicitly
-			assert.equal(multi.resolveEndpoint('cosmos-paywatch-ph-prod-001'), PH);
+			assert.equal(multi.resolveEndpoint('contoso-regional'), PH);
 			assert.throws(
 				() => multi.resolveEndpoint('https://evil.documents.azure.com'),
 				/Allowed Endpoints/,
@@ -208,17 +208,17 @@ test('Cosmos factory: unbound workflow or unknown identity gets nothing', async 
 	const file = writeRegistry(registry());
 	await withEnv({ [wi.BINDINGS_FILE_ENV]: file }, async () => {
 		await assert.rejects(
-			CosmosClientFactory.create(ctxFor('n8n_finopsxero', 'attackerWf00001'), 'workloadIdentity'),
+			CosmosClientFactory.create(ctxFor('invoice-sync', 'attackerWf00001'), 'workloadIdentity'),
 			/not bound/,
 		);
 		await assert.rejects(
-			CosmosClientFactory.create(ctxFor('n8n_nope', 'iDijY0CJAn2icZQ8'), 'workloadIdentity'),
+			CosmosClientFactory.create(ctxFor('nope', 'wfInvoiceSync01'), 'workloadIdentity'),
 			/not in this instance/,
 		);
 	});
 	await withEnv({ [wi.BINDINGS_FILE_ENV]: undefined }, async () => {
 		await assert.rejects(
-			CosmosClientFactory.create(ctxFor('n8n_finopsxero', 'iDijY0CJAn2icZQ8'), 'workloadIdentity'),
+			CosmosClientFactory.create(ctxFor('invoice-sync', 'wfInvoiceSync01'), 'workloadIdentity'),
 			/not configured/,
 		);
 	});
@@ -235,7 +235,7 @@ test('legacy App Identity credential cannot pick pod identities once a registry 
 						tenantId: TENANT,
 						clientId: `${CLIENT_A}-${identityType}`,
 					}),
-				/Paywatch Workload Identity/,
+				/Workload Identity \(Workflow-Bound\)/,
 			);
 		}
 	});

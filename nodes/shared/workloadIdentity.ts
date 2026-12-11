@@ -4,9 +4,9 @@ import { WorkloadIdentityCredential } from '@azure/identity';
 import type { AuthorizedIdentity } from './bindings';
 import { IdentityBindingError, RESOURCE_SCOPES } from './bindings';
 
-// Shared, keep identical in every @paywatchglobal n8n node package with the Paywatch Workload
-// Identity credential. bindings.ts decides WHO may use an identity; this file turns an authorized
-// identity into an @azure/identity TokenCredential limited to that resource's token scope.
+// Shared code: keep identical in every package that ships the paywatchWorkloadIdentityApi
+// credential. bindings.ts decides WHO may use an identity; this file turns an authorized identity
+// into an @azure/identity TokenCredential limited to that resource's token scope.
 export {
 	authorize,
 	BINDINGS_FILE_ENV,
@@ -20,6 +20,7 @@ export type { AuthorizedIdentity, BindingRegistry, IdentityBinding, Resource } f
 
 export const COSMOS_SCOPE = RESOURCE_SCOPES.cosmos;
 export const BLOB_SCOPE = RESOURCE_SCOPES.blob;
+export const GRAPH_SCOPE = RESOURCE_SCOPES.mail;
 
 /**
  * TokenCredential that only ever asks Entra for the scopes it was built with, so an SDK (or a
