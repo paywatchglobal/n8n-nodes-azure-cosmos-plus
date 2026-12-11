@@ -36,6 +36,26 @@ image.
 
 ## Credentials
 
+### Paywatch Workload Identity
+
+For n8n running on Paywatch AKS. Uses the pod's workload identity, narrowed to one
+`n8n_*` workflow identity. The credential stores only the identity name: no secret, no
+client ID.
+
+A token is issued only when the running workflow is bound to that identity in the
+identity registry, and only for resources granted to it. Both come from AKS-Terraform
+(`managed_identities/manifest/n8n_access.tf`, output `n8n_identity_bindings_json`), which
+the pods mount via `PAYWATCH_N8N_IDENTITY_BINDINGS_FILE`. For Cosmos, the node may only
+reach the accounts granted to the identity. With one granted account, it is the default.
+The token is requested for `https://cosmos.azure.com/.default` only.
+
+Once the registry is configured, the App Identity credential below refuses its Workload
+Identity and Managed Identity modes, so a free-text client ID cannot borrow a workflow's
+identity. The Certificate mode is unaffected.
+
+The credential has no `authenticate` block, so it cannot be used from the generic HTTP
+Request node, which could not enforce the binding.
+
 ### Azure Cosmos DB Plus (Entra App Identity) — recommended
 
 | Field | |

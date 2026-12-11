@@ -3,15 +3,26 @@ import type {
 	IExecuteFunctions,
 	ILoadOptionsFunctions,
 } from 'n8n-workflow';
-import { CosmosClient } from '@azure/cosmos';
+import { CosmosClient, type CosmosClientOptions } from '@azure/cosmos';
 import type { TokenCredential } from '@azure/core-auth';
 import { ManagedIdentityCredential, WorkloadIdentityCredential } from '@azure/identity';
 
 import { CertificateBundleCredential, parseBundle } from './certificate';
+import {
+	authorize,
+	COSMOS_SCOPE,
+	CREDENTIAL_NAME as WORKLOAD_IDENTITY_CREDENTIAL,
+	getScopedCredential,
+	IdentityBindingError,
+	loadRegistry,
+	registryConfigured,
+	type AuthorizedIdentity,
+} from '../shared/workloadIdentity';
 
-export type AuthenticationType = 'appIdentity' | 'masterKey';
+export type AuthenticationType = 'workloadIdentity' | 'appIdentity' | 'masterKey';
 
 export const CREDENTIAL_NAMES: Record<AuthenticationType, string> = {
+	workloadIdentity: WORKLOAD_IDENTITY_CREDENTIAL,
 	appIdentity: 'azureCosmosPlusAppIdentityApi',
 	masterKey: 'azureCosmosPlusKeyApi',
 };
@@ -94,6 +105,17 @@ export function getAppTokenCredential(creds: ICredentialDataDecryptedObject): To
 	const clientId = ((creds.clientId as string) || '').trim();
 	const tokenFilePath = ((creds.federatedFilePath as string) || '').trim();
 	if (!clientId) throw new Error('Client ID is required');
+	// Once the instance has an identity registry, the pod's identities are only reachable through
+	// "Paywatch Workload Identity", which checks the workflow binding. A free-text client ID here
+	// would let any credential author borrow another workflow's identity.
+	if (
+		registryConfigured() &&
+		(identityType === 'workloadIdentity' || identityType === 'managedIdentity')
+	) {
+		throw new IdentityBindingError(
+			'Workload and managed identities are disabled for this credential type on this instance: use the "Paywatch Workload Identity" credential (Authentication Type = Paywatch Workload Identity)',
+		);
+	}
 
 	const bundle = identityType === 'certificate' ? parseBundle(creds.certificateBundle) : {};
 	const key = [
@@ -147,6 +169,7 @@ export class CosmosClientFactory {
 	private constructor(
 		readonly authenticationType: AuthenticationType,
 		private readonly creds: ICredentialDataDecryptedObject,
+		private readonly workload?: AuthorizedIdentity,
 	) {}
 
 	static async create(
@@ -156,10 +179,29 @@ export class CosmosClientFactory {
 		const credentialName = CREDENTIAL_NAMES[authenticationType];
 		if (!credentialName) throw new Error(`Unknown authentication type "${authenticationType}"`);
 		const creds = await ctx.getCredentials(credentialName);
+		if (authenticationType === 'workloadIdentity') {
+			// The workflow ID comes from n8n's own execution context, not from node input.
+			const workload = authorize(
+				loadRegistry(),
+				String(creds.identity ?? ''),
+				ctx.getWorkflow().id,
+				'cosmos',
+			);
+			return new CosmosClientFactory(authenticationType, creds, workload);
+		}
 		return new CosmosClientFactory(authenticationType, creds);
 	}
 
 	resolveEndpoint(override?: string): string {
+		if (this.workload) {
+			// Only the accounts Terraform granted this identity; a single grant is the default.
+			const endpoints = this.workload.endpoints;
+			return resolveEndpoint(
+				override,
+				endpoints.length === 1 ? endpoints[0] : undefined,
+				endpoints.join(','),
+			);
+		}
 		return resolveEndpoint(
 			override,
 			this.creds.endpoint as string | undefined,
@@ -180,6 +222,18 @@ export class CosmosClientFactory {
 			case 'appIdentity':
 				client = new CosmosClient({ endpoint, aadCredentials: getAppTokenCredential(this.creds) });
 				break;
+			case 'workloadIdentity': {
+				// aadScope is supported at runtime (ClientContext) and documented, but missing from
+				// CosmosClientOptions' typings in @azure/cosmos 4.10. Pinning it to the account-agnostic
+				// scope means the SDK never asks for anything the ScopedTokenCredential would refuse.
+				const options: CosmosClientOptions & { aadScope: string } = {
+					endpoint,
+					aadCredentials: getScopedCredential(this.workload as AuthorizedIdentity, [COSMOS_SCOPE]),
+					aadScope: COSMOS_SCOPE,
+				};
+				client = new CosmosClient(options);
+				break;
+			}
 		}
 		this.clients.set(endpoint, client);
 		return { client, endpoint };
