@@ -18,6 +18,7 @@ import type {
 	ContainerRequest,
 	DatabaseRequest,
 	IndexingPolicy,
+	PatchOperation,
 	RequestOptions,
 	VectorEmbeddingDataType,
 	VectorEmbeddingDistanceFunction,
@@ -32,6 +33,9 @@ import {
 import type { AuthenticationType } from './client';
 import { COSMOS_SCOPE, parseBundle } from './certificate';
 import { getEntraCertificate } from './getEntraCertificate';
+import { buildFeedOptions, buildRetryOptions, readPages, vectorFieldStripper } from './query';
+import type { SelectOptions } from './query';
+import { parsePatchOperations } from './patch';
 import { loadRegistry } from '../shared/workloadIdentity';
 
 export class AzureCosmosPlus implements INodeType {
@@ -180,6 +184,13 @@ export class AzureCosmosPlus implements INodeType {
 						value: 'insert',
 						description: 'Insert a new document (fails if ID exists)',
 						action: 'Insert a document',
+					},
+					{
+						name: 'Patch',
+						value: 'patch',
+						description:
+							'Change fields in place (set, add, replace, remove, increment, move) without reading the document first',
+						action: 'Patch a document',
 					},
 					{
 						name: 'Replace',
@@ -392,7 +403,7 @@ export class AzureCosmosPlus implements INodeType {
 				default: '',
 				required: true,
 				description: 'ID of the document',
-				displayOptions: { show: { operation: ['read'] } },
+				displayOptions: { show: { operation: ['read', 'patch'] } },
 			},
 			{
 				displayName: 'Partition Key Value',
@@ -402,7 +413,28 @@ export class AzureCosmosPlus implements INodeType {
 				required: true,
 				description:
 					"Partition key value of the document. For Replace, leave empty to take it from the document using the container's partition key path.",
-				displayOptions: { show: { operation: ['read', 'replace'] } },
+				displayOptions: { show: { operation: ['read', 'replace', 'patch'] } },
+			},
+			{
+				displayName: 'Patch Operations',
+				name: 'patchOperations',
+				type: 'json',
+				default: '[]',
+				required: true,
+				placeholder: '[{"op":"set","path":"/status","value":"pending"},{"op":"incr","path":"/balance","value":-10}]',
+				description:
+					'JSON array of Cosmos DB patch operations (at most 10), applied atomically: set, add, replace, remove, incr (number), move (with from). Paths start with /.',
+				displayOptions: { show: { operation: ['patch'] } },
+			},
+			{
+				displayName: 'Condition',
+				name: 'patchCondition',
+				type: 'string',
+				default: '',
+				placeholder: "FROM c WHERE c.status = 'processing'",
+				description:
+					'Optional filter predicate: the patch is applied only if the stored document matches it, otherwise it fails with HTTP 412',
+				displayOptions: { show: { operation: ['patch'] } },
 			},
 			{
 				displayName: 'If-Match ETag',
@@ -410,8 +442,8 @@ export class AzureCosmosPlus implements INodeType {
 				type: 'string',
 				default: '',
 				description:
-					"Only replace if the stored document still has this _etag (optimistic concurrency). Leave empty to use the document's own _etag. Fails with HTTP 412 if it changed.",
-				displayOptions: { show: { operation: ['replace'] } },
+					"Only write if the stored document still has this _etag (optimistic concurrency). For Replace, leave empty to use the document's own _etag. Fails with HTTP 412 if it changed.",
+				displayOptions: { show: { operation: ['replace', 'patch'] } },
 			},
 			{
 				displayName: 'Require ETag',
@@ -811,6 +843,104 @@ export class AzureCosmosPlus implements INodeType {
 				},
 			},
 			{
+				displayName: 'Return',
+				name: 'returnMode',
+				type: 'options',
+				options: [
+					{
+						name: 'All Results',
+						value: 'all',
+						description: 'Read every page of the query and output one item per document',
+					},
+					{
+						name: 'Pages (Continuation Token)',
+						value: 'page',
+						description:
+							'Read up to Max Pages from a continuation token and output one item with the documents, the next continuation token and the RU charge. For backfills and large exports.',
+					},
+				],
+				default: 'all',
+				displayOptions: {
+					show: {
+						operation: ['select'],
+					},
+				},
+			},
+			{
+				displayName: 'Continuation Token',
+				name: 'continuationToken',
+				// An opaque query cursor, not a secret: masking it would hide it in the editor for no gain.
+				// eslint-disable-next-line n8n-nodes-base/node-param-type-options-password-missing
+				type: 'string',
+				default: '',
+				description:
+					'Token from the previous call\'s output (continuationToken). Leave empty to start from the beginning. Use the same SQL and parameters as the call that produced it.',
+				displayOptions: {
+					show: {
+						operation: ['select'],
+						returnMode: ['page'],
+					},
+				},
+			},
+			{
+				displayName: 'Page Size',
+				name: 'pageSize',
+				type: 'number',
+				typeOptions: { minValue: 1, maxValue: 10000 },
+				default: 100,
+				description:
+					'Maximum documents per page (maxItemCount). Smaller pages mean smaller RU bursts.',
+				displayOptions: {
+					show: {
+						operation: ['select'],
+						returnMode: ['page'],
+					},
+				},
+			},
+			{
+				displayName: 'Max Pages',
+				name: 'maxPages',
+				type: 'number',
+				typeOptions: { minValue: 1 },
+				default: 1,
+				description: 'Maximum pages to read in this call before returning a continuation token',
+				displayOptions: {
+					show: {
+						operation: ['select'],
+						returnMode: ['page'],
+					},
+				},
+			},
+			{
+				displayName: 'Target RU/s',
+				name: 'targetRuPerSecond',
+				type: 'number',
+				typeOptions: { minValue: 0 },
+				default: 0,
+				description:
+					'Pause after each page so this call averages at most this many RU/s, using the RU charge Cosmos reports. 0 = no pacing. The pause after the last page is included, so back-to-back calls stay under the target too.',
+				displayOptions: {
+					show: {
+						operation: ['select'],
+						returnMode: ['page'],
+					},
+				},
+			},
+			{
+				displayName: 'Stop When Throttled',
+				name: 'stopWhenThrottled',
+				type: 'boolean',
+				default: true,
+				description:
+					'Whether to stop reading and return what was read so far (throttled = true) as soon as Cosmos throttles a page (429), instead of failing. The continuation token points at the first unread page, so the next call resumes without gaps.',
+				displayOptions: {
+					show: {
+						operation: ['select'],
+						returnMode: ['page'],
+					},
+				},
+			},
+			{
 				displayName: 'Options',
 				name: 'options',
 				type: 'collection',
@@ -828,6 +958,56 @@ export class AzureCosmosPlus implements INodeType {
 						type: 'boolean',
 						default: false,
 						description: 'Whether to exclude vector fields from the results to reduce payload size',
+					},
+					{
+						displayName: 'Max Throttle Retries',
+						name: 'maxThrottleRetries',
+						type: 'number',
+						typeOptions: { minValue: 0 },
+						default: 9,
+						description:
+							'How many times the SDK retries a throttled (429) request before giving up. The SDK default is 9. Applies to every item this node runs.',
+					},
+					{
+						displayName: 'Max Throttle Wait (Seconds)',
+						name: 'maxThrottleWaitSeconds',
+						type: 'number',
+						typeOptions: { minValue: 0 },
+						default: 30,
+						description:
+							'Longest the SDK keeps retrying one throttled request. The SDK default is 30. Applies to every item this node runs.',
+					},
+					{
+						displayName: 'Priority Level',
+						name: 'priorityLevel',
+						type: 'options',
+						options: [
+							{
+								name: 'Default (High)',
+								value: '',
+							},
+							{
+								name: 'High',
+								value: 'High',
+							},
+							{
+								name: 'Low',
+								value: 'Low',
+								description:
+									'Throttled before High-priority traffic when the container is saturated. Needs priority-based execution enabled on the account; best-effort, and non-deterministic on shared-throughput databases.',
+							},
+						],
+						default: '',
+						description: 'Priority-based execution level for the query requests',
+					},
+					{
+						displayName: 'Throughput Bucket',
+						name: 'throughputBucket',
+						type: 'number',
+						typeOptions: { minValue: 0, maxValue: 5 },
+						default: 0,
+						description:
+							'Throughput bucket (1-5) configured on the container, which caps the share of RU/s these requests may use. 0 = none. Not supported on shared-throughput databases or serverless accounts.',
 					},
 					{
 						displayName: 'Vector Field Names',
@@ -852,7 +1032,13 @@ export class AzureCosmosPlus implements INodeType {
 		const returnData: INodeExecutionData[] = [];
 
 		const authenticationType = this.getNodeParameter('authenticationType', 0) as AuthenticationType;
-		const factory = await CosmosClientFactory.create(this, authenticationType);
+		// The throttle retry policy is client-wide, so it is read once (from the first item).
+		const firstOperation = this.getNodeParameter('operation', 0, '') as string;
+		const retryOptions =
+			firstOperation === 'select'
+				? buildRetryOptions(this.getNodeParameter('options', 0, {}) as SelectOptions)
+				: undefined;
+		const factory = await CosmosClientFactory.create(this, authenticationType, { retryOptions });
 
 		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
 			try {
@@ -892,12 +1078,8 @@ export class AzureCosmosPlus implements INodeType {
 					if (operation === 'select') {
 						// SELECT operation
 						const sqlQuery = this.getNodeParameter('sqlQuery', itemIndex) as string;
-						const options = this.getNodeParameter('options', itemIndex, {}) as {
-							excludeVectorFields?: boolean;
-							vectorFieldNames?: string;
-						};
+						const options = this.getNodeParameter('options', itemIndex, {}) as SelectOptions;
 
-						// Execute the SQL query
 						const rawParams = this.getNodeParameter('queryParameters', itemIndex, '[]') as
 							string | unknown[];
 						const parameters = (
@@ -910,31 +1092,52 @@ export class AzureCosmosPlus implements INodeType {
 								{ itemIndex },
 							);
 						}
-						const { resources } = await container.items
-							.query({ query: sqlQuery, parameters })
-							.fetchAll();
+						const feedOptions = buildFeedOptions(options);
+						const stripVectors = vectorFieldStripper(options);
+						const returnMode = this.getNodeParameter('returnMode', itemIndex, 'all') as string;
 
-						// Add each result as a separate item
-						for (const resource of resources) {
-							let processedResource = resource;
-
-							// Remove vector fields if requested
-							if (options.excludeVectorFields) {
-								const vectorFields = (options.vectorFieldNames || 'vector,embedding,embeddings')
-									.split(',')
-									.map((f) => f.trim())
-									.filter((f) => f.length > 0);
-
-								processedResource = { ...resource };
-								for (const field of vectorFields) {
-									delete processedResource[field];
-								}
-							}
-
+						if (returnMode === 'page') {
+							const page = await readPages(
+								container,
+								{ query: sqlQuery, parameters },
+								feedOptions,
+								{
+									continuationToken: this.getNodeParameter(
+										'continuationToken',
+										itemIndex,
+										'',
+									) as string,
+									pageSize: this.getNodeParameter('pageSize', itemIndex, 100) as number,
+									maxPages: this.getNodeParameter('maxPages', itemIndex, 1) as number,
+									targetRuPerSecond: this.getNodeParameter(
+										'targetRuPerSecond',
+										itemIndex,
+										0,
+									) as number,
+									stopWhenThrottled: this.getNodeParameter(
+										'stopWhenThrottled',
+										itemIndex,
+										true,
+									) as boolean,
+								},
+								this.getExecutionCancelSignal?.(),
+							);
 							returnData.push({
-								json: processedResource,
+								json: { ...page, documents: page.documents.map(stripVectors) } as IDataObject,
 								pairedItem: itemIndex,
 							});
+						} else {
+							const { resources } = await container.items
+								.query({ query: sqlQuery, parameters }, feedOptions)
+								.fetchAll();
+
+							// Add each result as a separate item
+							for (const resource of resources) {
+								returnData.push({
+									json: stripVectors(resource) as IDataObject,
+									pairedItem: itemIndex,
+								});
+							}
 						}
 					} else if (operation === 'insert') {
 						// INSERT operation
@@ -1050,6 +1253,58 @@ export class AzureCosmosPlus implements INodeType {
 							);
 						}
 						returnData.push({ json: resource, pairedItem: itemIndex });
+					} else if (operation === 'patch') {
+						const itemId = (this.getNodeParameter('itemId', itemIndex) as string).trim();
+						const pk = this.getNodeParameter('itemPartitionKey', itemIndex) as string;
+						if (!itemId) {
+							throw new NodeOperationError(this.getNode(), 'Document ID is required', { itemIndex });
+						}
+						if (pk === undefined || pk === null || pk === '') {
+							throw new NodeOperationError(this.getNode(), 'Partition Key Value is required', {
+								itemIndex,
+							});
+						}
+						let operations: PatchOperation[];
+						try {
+							operations = parsePatchOperations(
+								this.getNodeParameter('patchOperations', itemIndex) as unknown,
+							);
+						} catch (error) {
+							throw new NodeOperationError(this.getNode(), (error as Error).message, { itemIndex });
+						}
+						const condition = (
+							this.getNodeParameter('patchCondition', itemIndex, '') as string
+						).trim();
+						const etag = (this.getNodeParameter('ifMatchEtag', itemIndex, '') as string).trim();
+						try {
+							const { resource, statusCode } = await container
+								.item(itemId, pk)
+								.patch(
+									condition ? { operations, condition } : operations,
+									etag ? { accessCondition: { type: 'IfMatch', condition: etag } } : undefined,
+								);
+							returnData.push({
+								json: { ...(resource as IDataObject), _statusCode: statusCode },
+								pairedItem: itemIndex,
+							});
+						} catch (error) {
+							const code = (error as { code?: number }).code;
+							if (code === 412) {
+								throw new NodeOperationError(
+									this.getNode(),
+									`Precondition failed (412): document '${itemId}' ${etag ? 'changed since it was read' : 'does not match the condition'}`,
+									{ itemIndex },
+								);
+							}
+							if (code === 404) {
+								throw new NodeOperationError(
+									this.getNode(),
+									`Document '${itemId}' (partition key '${pk}') not found`,
+									{ itemIndex },
+								);
+							}
+							throw new NodeOperationError(this.getNode(), error as Error, { itemIndex });
+						}
 					} else if (operation === 'replace') {
 						// REPLACE with optimistic concurrency
 						const documentJson = this.getNodeParameter('document', itemIndex) as

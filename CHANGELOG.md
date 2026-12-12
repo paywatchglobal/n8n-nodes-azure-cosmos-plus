@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- **Select → Return: Pages (Continuation Token)** for backfills and large exports. Reads up to *Max Pages* of *Page Size* documents from a continuation token and outputs one item: `documents`, `count`, `continuationToken` (null when the query is exhausted), `hasMoreResults`, `pages`, `requestCharge`, `throttledRetries`, `throttled`, `throttleMessage`, `pausedMs`, `durationMs`.
+- **Target RU/s**: pauses after each page by `charge / target` (minus the time the page took), so a call, and back-to-back calls, average at most the target.
+- **Stop When Throttled** (default on): a page throttled past the SDK's retries returns the pages read so far with `throttled: true` and the token of the first unread page, instead of failing the item.
+- Select options **Priority Level** (Low / High, priority-based execution), **Throughput Bucket**, **Max Throttle Retries** and **Max Throttle Wait (Seconds)** (client-wide 429 retry policy, read from the first item).
+- Page mode refuses to stop mid-query when Cosmos returns no continuation token (e.g. cross-partition ORDER BY), instead of silently dropping results.
+- *Return: All Results* is the default, so existing Select nodes behave as before.
+- **Patch** operation: partial update by ID + partition key with up to 10 atomic operations (`set`, `add`, `replace`, `remove`, `incr`, `move`), an optional filter *Condition* and optional *If-Match ETag*. Operations are validated before the request; 412 and 404 get clear messages.
+
 ## 0.3.1
 
 - Workload identity is now documented and labelled generically (**Workload Identity (Workflow-Bound)**); the credential type name `paywatchWorkloadIdentityApi` is unchanged, so saved credentials keep working.

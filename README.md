@@ -27,9 +27,10 @@ image.
 
 | Operation | Notes |
 |---|---|
-| Select | SQL query with optional **Query Parameters** (`[{"name":"@orderNo","value":"order-123"}]`) |
+| Select | SQL query with optional **Query Parameters** (`[{"name":"@orderNo","value":"order-123"}]`). *Return: Pages* reads from a continuation token with RU pacing (see Backfills) |
 | Get by ID | Point read by ID + partition key. *If Not Found*: error or empty item |
 | Replace | Full-document replace with `If-Match`. ETag defaults to the document's `_etag`; *Require ETag* refuses unconditional writes. Partition key is derived from the document when left empty |
+| Patch | Partial update by ID + partition key: up to 10 atomic operations (`set`, `add`, `replace`, `remove`, `incr`, `move`). Optional *Condition* (`FROM c WHERE ...`) and *If-Match ETag*; either failing gives 412 |
 | Get Entra Certificate | Generate (first run), rotate or promote the credential's certificate and output the public `.cer` for upload |
 | Insert / Create or Update / Delete | As upstream |
 | Create / Delete Database, Create / Delete Container | As upstream (vector and full-text index options) |
@@ -124,6 +125,13 @@ Account endpoint + key. Kept for migration; keys grant full account access.
 **Optimistic update** — *Get by ID* → modify in a Set/Code node → *Replace* (leave *If-Match ETag*
 empty to use the document's `_etag`). Handle 412 with *On Error → Continue (using error output)*
 and re-read.
+
+**Backfill / large export** — Select with *Return: Pages (Continuation Token)*, in a loop:
+
+1. *Continuation Token* = `{{ $json.continuationToken ?? '' }}` from the previous call (empty to start). Keep SQL and parameters identical between calls.
+2. *Page Size* small (100–200) to keep RU bursts small; *Max Pages* per call to bound memory (all documents of the call are in one output item).
+3. *Target RU/s* to cap the read rate from the RU charge Cosmos reports. *Options → Priority Level: Low* so Cosmos throttles the backfill before application traffic (needs priority-based execution on the account; best-effort, non-deterministic on shared-throughput databases).
+4. Loop while `hasMoreResults`. If `throttled` is true, wait (e.g. 30–60 s) and call again with the returned token: nothing is skipped. Lower *Options → Max Throttle Retries* / *Max Throttle Wait* to hand throttling back to the workflow sooner.
 
 ## Compatibility
 
