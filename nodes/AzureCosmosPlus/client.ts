@@ -3,7 +3,7 @@ import type {
 	IExecuteFunctions,
 	ILoadOptionsFunctions,
 } from 'n8n-workflow';
-import { CosmosClient, type CosmosClientOptions } from '@azure/cosmos';
+import { CosmosClient, type CosmosClientOptions, type RetryOptions } from '@azure/cosmos';
 import type { TokenCredential } from '@azure/core-auth';
 import { ManagedIdentityCredential, WorkloadIdentityCredential } from '@azure/identity';
 
@@ -28,6 +28,12 @@ export const CREDENTIAL_NAMES: Record<AuthenticationType, string> = {
 };
 
 type Ctx = IExecuteFunctions | ILoadOptionsFunctions;
+
+/** Client settings a node run may tune. */
+export interface ClientSettings {
+	/** Throttle (429) retry policy; undefined keeps the SDK defaults. */
+	retryOptions?: RetryOptions;
+}
 
 const ACCOUNT_HOST = /^[a-z0-9][a-z0-9-]{1,48}\.documents\.azure\.com$/;
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{1,48}$/;
@@ -170,11 +176,13 @@ export class CosmosClientFactory {
 		readonly authenticationType: AuthenticationType,
 		private readonly creds: ICredentialDataDecryptedObject,
 		private readonly workload?: AuthorizedIdentity,
+		private readonly settings: ClientSettings = {},
 	) {}
 
 	static async create(
 		ctx: Ctx,
 		authenticationType: AuthenticationType,
+		settings: ClientSettings = {},
 	): Promise<CosmosClientFactory> {
 		const credentialName = CREDENTIAL_NAMES[authenticationType];
 		if (!credentialName) throw new Error(`Unknown authentication type "${authenticationType}"`);
@@ -187,9 +195,9 @@ export class CosmosClientFactory {
 				ctx.getWorkflow().id,
 				'cosmos',
 			);
-			return new CosmosClientFactory(authenticationType, creds, workload);
+			return new CosmosClientFactory(authenticationType, creds, workload, settings);
 		}
-		return new CosmosClientFactory(authenticationType, creds);
+		return new CosmosClientFactory(authenticationType, creds, undefined, settings);
 	}
 
 	resolveEndpoint(override?: string): string {
@@ -214,20 +222,25 @@ export class CosmosClientFactory {
 		const existing = this.clients.get(endpoint);
 		if (existing) return { client: existing, endpoint };
 
+		const common: CosmosClientOptions = { endpoint };
+		if (this.settings.retryOptions) {
+			common.connectionPolicy = { retryOptions: this.settings.retryOptions };
+		}
+
 		let client: CosmosClient;
 		switch (this.authenticationType) {
 			case 'masterKey':
-				client = new CosmosClient({ endpoint, key: this.creds.key as string });
+				client = new CosmosClient({ ...common, key: this.creds.key as string });
 				break;
 			case 'appIdentity':
-				client = new CosmosClient({ endpoint, aadCredentials: getAppTokenCredential(this.creds) });
+				client = new CosmosClient({ ...common, aadCredentials: getAppTokenCredential(this.creds) });
 				break;
 			case 'workloadIdentity': {
 				// aadScope is supported at runtime (ClientContext) and documented, but missing from
 				// CosmosClientOptions' typings in @azure/cosmos 4.10. Pinning it to the account-agnostic
 				// scope means the SDK never asks for anything the ScopedTokenCredential would refuse.
 				const options: CosmosClientOptions & { aadScope: string } = {
-					endpoint,
+					...common,
 					aadCredentials: getScopedCredential(this.workload as AuthorizedIdentity, [COSMOS_SCOPE]),
 					aadScope: COSMOS_SCOPE,
 				};

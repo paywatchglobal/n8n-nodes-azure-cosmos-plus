@@ -107,6 +107,20 @@ function fakeBackend() {
 							? { resource: undefined, statusCode: 404 }
 							: { resource: { id, uid: pk, _etag: '"e1"' }, statusCode: 200 };
 					},
+					patch: async (body, opts) => {
+						calls.push({ op: 'patch', endpoint, db, name, id, pk, body, opts });
+						if (id === 'missing') {
+							const e = new Error('Not Found');
+							e.code = 404;
+							throw e;
+						}
+						if (body.condition || opts?.accessCondition?.condition === '"stale"') {
+							const e = new Error('Precondition Failed');
+							e.code = 412;
+							throw e;
+						}
+						return { resource: { id, uid: pk, _etag: '"e3"' }, statusCode: 200 };
+					},
 					replace: async (doc, opts) => {
 						calls.push({ op: 'replace', endpoint, db, name, id, pk, opts });
 						if (opts?.accessCondition?.condition === '"stale"') {
@@ -277,4 +291,68 @@ test('an endpoint override outside *.documents.azure.com is rejected per item', 
 		),
 		/documents\.azure\.com/,
 	);
+});
+
+test('patch sends the operations, partition key, condition and If-Match', async () => {
+	const fb = fakeBackend();
+	try {
+		const node = new AzureCosmosPlus();
+		const ops = [
+			{ op: 'set', path: '/status', value: 'pending' },
+			{ op: 'incr', path: '/walletSummary/totalBalance', value: -12.5 },
+		];
+		const out = await node.execute.call(
+			ctxFor([
+				{
+					...base,
+					containerName: 'Employment',
+					operation: 'patch',
+					itemId: 'EB1',
+					itemPartitionKey: 'E1',
+					patchOperations: JSON.stringify(ops),
+				},
+			]),
+		);
+		const call = fb.calls.find((c) => c.op === 'patch');
+		assert.equal(call.id, 'EB1');
+		assert.equal(call.pk, 'E1');
+		assert.deepEqual(call.body, ops);
+		assert.equal(call.opts, undefined);
+		assert.equal(out[0][0].json._etag, '"e3"');
+
+		const patch = (extra) =>
+			node.execute.call(
+				ctxFor([
+					{ ...base, operation: 'patch', itemId: 'EB1', itemPartitionKey: 'E1', patchOperations: ops, ...extra },
+				]),
+			);
+		await assert.rejects(patch({ patchCondition: "FROM c WHERE c.status = 'x'" }), /does not match the condition/);
+		assert.deepEqual(fb.calls.at(-1).body, { operations: ops, condition: "FROM c WHERE c.status = 'x'" });
+		await assert.rejects(patch({ ifMatchEtag: '"stale"' }), /changed since it was read/);
+		await assert.rejects(patch({ itemId: 'missing' }), /not found/);
+	} finally {
+		fb.restore();
+	}
+});
+
+test('patch operations are validated before any request', async () => {
+	const fb = fakeBackend();
+	try {
+		const node = new AzureCosmosPlus();
+		const bad = (patchOperations) =>
+			node.execute.call(
+				ctxFor([{ ...base, operation: 'patch', itemId: 'EB1', itemPartitionKey: 'E1', patchOperations }]),
+			);
+		await assert.rejects(bad('{'), /JSON array/);
+		await assert.rejects(bad('[]'), /empty/);
+		await assert.rejects(bad([{ op: 'merge', path: '/a', value: 1 }]), /op must be one of/);
+		await assert.rejects(bad([{ op: 'set', path: 'a', value: 1 }]), /path must start/);
+		await assert.rejects(bad([{ op: 'incr', path: '/a', value: '5' }]), /finite number/);
+		await assert.rejects(bad([{ op: 'set', path: '/a' }]), /needs a value/);
+		await assert.rejects(bad([{ op: 'move', path: '/a' }]), /needs from/);
+		await assert.rejects(bad(Array.from({ length: 11 }, () => ({ op: 'remove', path: '/a' }))), /at most 10/);
+		assert.equal(fb.calls.filter((c) => c.op === 'patch').length, 0);
+	} finally {
+		fb.restore();
+	}
 });
